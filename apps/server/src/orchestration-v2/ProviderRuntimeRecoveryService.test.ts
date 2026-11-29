@@ -18,6 +18,7 @@ import {
   type OrchestrationV2ThreadProjection,
   ProjectId,
 } from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1716,6 +1717,7 @@ it.effect("stops a live session left without a thread binding on startup", () =>
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerStores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
     Layer.provideMerge(layerDatabase),
+    Layer.provide(NodeCrypto.layerDigest),
   );
   const layer = ProviderRuntimeRecovery.layer.pipe(
     Layer.provideMerge(

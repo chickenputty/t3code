@@ -21,6 +21,7 @@ import { presentThreadShell, threadRuntimeIsActive } from "./models.ts";
 import { resolveThreadsWithWorkingSubagents } from "./subagentActivity.ts";
 import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import {
   arrayElementsEqual,
   parseProjectRefCollectionKey,
@@ -49,9 +50,7 @@ const EMPTY_THREAD_REFS_BY_PROJECT: ReadonlyMap<
 // parent is no longer waiting on the answer, so it stops counting as input.
 // The activity run stays set when a follow-up is queued behind a blocked run;
 // older servers omit it, so fall back to the latest run's status.
-const isChildRunLive = (
-  thread: Pick<OrchestrationV2ThreadShell, "activityRunStatus" | "status">,
-) =>
+const isChildRunLive = (thread: Pick<OrchestrationV2ThreadShell, "activityRunStatus" | "status">) =>
   thread.activityRunStatus !== undefined
     ? thread.activityRunStatus !== null
     : thread.status === "preparing" ||
@@ -243,6 +242,7 @@ function sameApartFromStreaming(
 ): boolean {
   if (
     previous.environmentId !== next.environmentId ||
+    previous.connectionPhase !== next.connectionPhase ||
     previous.pendingSubagentRequest !== next.pendingSubagentRequest ||
     previous.hasWorkingSubagents !== next.hasWorkingSubagents ||
     !threadRuntimeIsActive(next.runtime)
@@ -269,6 +269,9 @@ function sameApartFromStreaming(
 
 export function createEnvironmentThreadShellAtoms(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly connectionPhaseAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<EnvironmentConnectionPhase | undefined>;
   readonly snapshotAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
@@ -279,8 +282,8 @@ export function createEnvironmentThreadShellAtoms(input: {
 }) {
   // Point reads and aggregate lists share values without keeping an atom alive
   // for every listed thread. Replaced source objects can be collected.
-  // Keyed by environment, the subagent request and the working-subagents flag,
-  // so a child changing state re-presents only the ancestors whose value flips.
+  // Keyed by environment, the subagent request, the working-subagents flag and the
+  // connection phase, so a child changing state re-presents only the ancestors whose value flips.
   const scopedThreads = new WeakMap<
     OrchestrationV2ThreadShell,
     Map<string, EnvironmentThreadShell>
@@ -290,6 +293,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     thread: OrchestrationV2ThreadShell,
     subagentRequests: ReadonlyMap<ThreadId, PendingSubagentRequest>,
     workingSubagentParents: ReadonlySet<ThreadId>,
+    connectionPhase: EnvironmentConnectionPhase | undefined,
   ) => {
     const hasWorkingSubagents = workingSubagentParents.has(thread.id);
     let byKey = scopedThreads.get(thread);
@@ -298,10 +302,13 @@ export function createEnvironmentThreadShellAtoms(input: {
       scopedThreads.set(thread, byKey);
     }
     const request = subagentRequests.get(thread.id) ?? null;
-    const key = `${environmentId}|${request ?? ""}|${hasWorkingSubagents ? 1 : 0}`;
+    const key = `${environmentId}|${request ?? ""}|${hasWorkingSubagents ? 1 : 0}|${connectionPhase ?? ""}`;
     let value = byKey.get(key);
     if (value === undefined) {
-      value = presentThreadShell(environmentId, thread, request, hasWorkingSubagents);
+      value = {
+        ...presentThreadShell(environmentId, thread, request, hasWorkingSubagents),
+        connectionPhase,
+      };
       byKey.set(key, value);
     }
     return value;
@@ -500,6 +507,7 @@ export function createEnvironmentThreadShellAtoms(input: {
             source,
             get(pendingSubagentRequestsAtom(ref.environmentId)),
             get(environmentWorkingSubagentParentsAtom(ref.environmentId)),
+            get(input.connectionPhaseAtom(ref.environmentId)),
           );
     }).pipe(Atom.withLabel(`environment-thread-shell:${key}`));
   });
@@ -578,6 +586,7 @@ export function createEnvironmentThreadShellAtoms(input: {
                 thread,
                 get(pendingSubagentRequestsAtom(environmentId)),
                 EMPTY_THREAD_ID_SET,
+                get(input.connectionPhaseAtom(environmentId)),
               ),
             );
           }
@@ -615,7 +624,13 @@ export function createEnvironmentThreadShellAtoms(input: {
       }
       const subagentRequests = get(pendingSubagentRequestsAtom(ref.environmentId));
       const next = sideChats.map((thread) =>
-        scopedThread(ref.environmentId, thread, subagentRequests, EMPTY_THREAD_ID_SET),
+        scopedThread(
+          ref.environmentId,
+          thread,
+          subagentRequests,
+          EMPTY_THREAD_ID_SET,
+          get(input.connectionPhaseAtom(ref.environmentId)),
+        ),
       );
       if (
         previous.length === next.length &&
@@ -650,6 +665,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         const threads = get(environmentThreadIndexAtom(projectRef.environmentId));
         const subagentRequests = get(pendingSubagentRequestsAtom(projectRef.environmentId));
         const workingParents = get(environmentWorkingSubagentParentsAtom(projectRef.environmentId));
+        const connectionPhase = get(input.connectionPhaseAtom(projectRef.environmentId));
         for (const ref of refs) {
           const key = threadKey(ref);
           if (seen.has(key)) {
@@ -658,7 +674,15 @@ export function createEnvironmentThreadShellAtoms(input: {
           seen.add(key);
           const thread = threads.get(ref.threadId);
           if (thread !== undefined) {
-            next.push(scopedThread(ref.environmentId, thread, subagentRequests, workingParents));
+            next.push(
+              scopedThread(
+                ref.environmentId,
+                thread,
+                subagentRequests,
+                workingParents,
+                connectionPhase,
+              ),
+            );
           }
         }
       }
@@ -689,8 +713,11 @@ export function createEnvironmentThreadShellAtoms(input: {
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       const workingParents = get(environmentWorkingSubagentParentsAtom(environmentId));
+      const connectionPhase = get(input.connectionPhaseAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
-        next.push(scopedThread(environmentId, thread, subagentRequests, workingParents));
+        next.push(
+          scopedThread(environmentId, thread, subagentRequests, workingParents, connectionPhase),
+        );
       }
     }
     if (arrayElementsEqual(previousThreadShells, next)) {
@@ -805,6 +832,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       const workingParents = get(environmentWorkingSubagentParentsAtom(environmentId));
+      const connectionPhase = get(input.connectionPhaseAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         if (
           thread.archivedAt !== null ||
@@ -813,7 +841,9 @@ export function createEnvironmentThreadShellAtoms(input: {
         ) {
           continue;
         }
-        next.push(scopedThread(environmentId, thread, subagentRequests, workingParents));
+        next.push(
+          scopedThread(environmentId, thread, subagentRequests, workingParents, connectionPhase),
+        );
       }
     }
     if (arrayElementsEqual(previousNavigationShells, next)) return previousNavigationShells;

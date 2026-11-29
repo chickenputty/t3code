@@ -102,8 +102,11 @@ export type SidebarThreadDisplayStatus =
   | "request"
   | "failed"
   | "limited"
+  | "offline"
   | "woke"
   | "done"
+  | "connecting"
+  | "reconnecting"
   | "preparing"
   | "working"
   | "waiting"
@@ -115,8 +118,11 @@ const DISPLAY_STATUS_RANK: Record<SidebarThreadDisplayStatus, number> = {
   request: 1,
   failed: 2,
   limited: 2,
+  offline: 2,
   woke: 3,
   done: 4,
+  connecting: 5,
+  reconnecting: 5,
   preparing: 5,
   working: 5,
   waiting: 6,

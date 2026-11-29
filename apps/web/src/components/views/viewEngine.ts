@@ -116,6 +116,9 @@ export function stageOfStatus(status: SidebarThreadDisplayStatus): ViewStage {
     case "failed":
     case "limited":
       return "needs-you";
+    case "connecting":
+    case "reconnecting":
+    case "offline":
     case "preparing":
     case "working":
     case "waiting":

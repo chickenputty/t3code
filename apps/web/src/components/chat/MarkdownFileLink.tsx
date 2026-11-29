@@ -1,4 +1,5 @@
 import { useNativeFileDrag } from "../../useNativeFileDrag";
+import { useFileMetadata } from "../../hooks/useFileMetadata";
 import { useAssetUrlState } from "../../assets/assetUrls";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import {
@@ -16,12 +17,10 @@ import { readLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
 import { shouldOpenMarkdownFileLinkInEditor } from "../../markdown-links";
 import { buildFileOpenMenuItems } from "../../fileOpenMenu";
-import { useFileMetadata } from "../../hooks/useFileMetadata";
 import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { useSharedTooltip, withSharedTooltip } from "../ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger, useSharedTooltip, withSharedTooltip } from "../ui/shared-tooltip";
 import { FileTagChipContent } from "./FileTagChip";
 import {
   hasMarkdownFilePrimaryAction,
@@ -60,6 +59,7 @@ interface MarkdownFileLinkProps {
   resolveCopyPaths?:
     | (() => Promise<{ readonly fullPath: string; readonly relativePath: string }>)
     | undefined;
+  onDownload?: (() => void) | undefined;
 }
 
 /** Per-link actions a file chip receives, cached so the chip's memo holds. */
@@ -95,6 +95,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   onOpenMedia,
   onOpenFile,
   onOpenParentFolder,
+  onDownload,
   resolveCopyPaths,
   resolveDragPath,
 }: MarkdownFileLinkProps) {
@@ -292,6 +293,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
             canOpen: onOpenFile !== undefined && onOpenParentFolder !== undefined,
             path: iconPath,
           }),
+          ...(onDownload && !isDirectory
+            ? ([
+                { id: "download", label: gt("Download", { $context: "verb, saves a file" }) },
+              ] as const)
+            : []),
           ...copyItems.map(({ id, label }) => ({ id, label })),
         ],
         position,
@@ -324,6 +330,10 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           "open-file-parent-folder",
           gt("Unable to open parent folder"),
         );
+        return;
+      }
+      if (clicked === "download") {
+        onDownload?.();
         return;
       }
       if (clicked === "copy-relative" || clicked === "copy-full") {
@@ -451,12 +461,12 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   );
   if (sharedTooltip) return withSharedTooltip(chip, sharedTooltip);
   return (
-    <Tooltip>
-      <TooltipTrigger render={chip} />
-      <TooltipPopup side="top" variant="code" className="pointer-events-auto">
-        {tooltipContent}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={chip}
+      label={tooltipContent}
+      variant="code"
+      className="pointer-events-auto"
+    />
   );
 }, areMarkdownFileLinkPropsEqual);
 
@@ -485,7 +495,8 @@ function areMarkdownFileLinkPropsEqual(
     previous.onOpenFile === next.onOpenFile &&
     previous.onOpenParentFolder === next.onOpenParentFolder &&
     previous.resolveCopyPaths === next.resolveCopyPaths &&
-    previous.resolveDragPath === next.resolveDragPath
+    previous.resolveDragPath === next.resolveDragPath &&
+    previous.onDownload === next.onDownload
   );
 }
 
