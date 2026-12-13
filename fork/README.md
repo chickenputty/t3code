@@ -1,5 +1,12 @@
 # chickenputty/t3code fork
 
+**Retired 2026-12-12.** Adam's PC now runs upstream's nightly builds ("T3 Code (Nightly)", from
+pingdotgg/t3code releases, several a day), which update themselves through T3's own Update button
+and Settings → About → Update track. The GameFab runner job `adam/t3-fork-sync` is disabled and
+nothing here publishes any more. `fork.ps1 restart` / `install -Version <x>-nightly.<date>.<n>`
+still work for a timed restart or a rollback to a specific nightly. The text below is the fork as
+it was.
+
 This fork is upstream [pingdotgg/t3code](https://github.com/pingdotgg/t3code) `main` plus Adam's
 patches. A daily task on Adam's PC merges upstream into the fork, builds the Windows app and
 publishes it as a release here. The installed app updates itself from those releases, so upstream

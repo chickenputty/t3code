@@ -61,6 +61,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $ReleaseRepo = 'chickenputty/t3code'
+# Since 2026-12-12 T3 runs upstream's nightly builds instead of the fork; -Version <x>-nightly.<date>.<n>
+# installs one from here, and the nightly app then updates itself from upstream.
+$UpstreamReleaseRepo = 'pingdotgg/t3code'
 # The two overrides let fork/test-restart.ps1 run the install logic against a stand-in app.
 $StateDir = $env:T3CODE_FORK_STATE_DIR ?? (Join-Path $env:LOCALAPPDATA 't3code-fork')
 $BuildDir = Join-Path $StateDir 'build'
@@ -82,11 +85,15 @@ $KeepLocalBuilds = 3
 $AppDir = $env:T3CODE_FORK_APP_DIR
 if (-not $AppDir) { $AppDir = (Get-ItemProperty 'HKCU:\Software\e9197887-efb3-55e0-985e-d6d3b5dd594a' -ErrorAction SilentlyContinue).InstallLocation }
 if (-not $AppDir) { $AppDir = Join-Path $env:LOCALAPPDATA 'Programs\t3code' }
-# Upstream renamed the app from "T3 Code (Alpha)" to "T3 Code (Beta)" in 0.1.x; take whichever is installed.
-$AppExe = @('T3 Code (Beta).exe', 'T3 Code (Alpha).exe') |
-  ForEach-Object { Join-Path $AppDir $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $AppExe) { $AppExe = Join-Path $AppDir 'T3 Code (Beta).exe' }
-$AppExeName = Split-Path $AppExe -Leaf
+# Upstream renamed the app from "T3 Code (Alpha)" to "T3 Code (Beta)" in 0.1.x, and nightly builds
+# are "T3 Code (Nightly)" in the same folder; take whichever is installed. An install can change the
+# name, so processes are matched against all of them and Start-App looks again.
+$AppExeNames = @('T3 Code (Nightly).exe', 'T3 Code (Beta).exe', 'T3 Code (Alpha).exe')
+function Resolve-AppExe {
+  $found = $AppExeNames | ForEach-Object { Join-Path $AppDir $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+  $found ?? (Join-Path $AppDir 'T3 Code (Beta).exe')
+}
+$AppExe = Resolve-AppExe
 # The V2 database T3 runs on. state.sqlite beside it is the V1 database that seeded it once.
 $LiveDb = $env:T3CODE_FORK_LIVE_DB ?? (Join-Path $env:USERPROFILE '.t3\userdata\statev2.sqlite')
 # T3's local HTTP API, for "is T3 back" when agent-kit's t3 CLI is not installed.
@@ -547,7 +554,8 @@ function Get-Installer([string]$Ver) {
   if (-not (Test-Path $exe)) {
     New-Item -ItemType Directory -Force (Split-Path $exe) | Out-Null
     Log "downloading v$Ver installer"
-    & gh release download "v$Ver" --repo $ReleaseRepo --pattern "T3-Code-$Ver-x64.exe" --dir (Split-Path $exe) --clobber
+    $repo = $Ver -match '-nightly\.' ? $UpstreamReleaseRepo : $ReleaseRepo
+    & gh release download "v$Ver" --repo $repo --pattern "T3-Code-$Ver-x64.exe" --dir (Split-Path $exe) --clobber
     if ($LASTEXITCODE -or -not (Test-Path $exe)) { throw "Could not download the v$Ver installer." }
   }
   $exe
@@ -590,7 +598,7 @@ function Get-InstalledBuild {
 
 function Get-BuildKey([string]$Ver) {
   # Sortable form of 0.0.45-fork.20260930.2; an official 0.0.45 sorts before its fork builds.
-  if ($Ver -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-fork\.(\d{8})\.(\d+))?') { return '' }
+  if ($Ver -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-(?:fork|nightly)\.(\d{8})\.(\d+))?') { return '' }
   '{0:D6}.{1:D6}.{2:D6}.{3}.{4:D6}' -f [int]$Matches[1], [int]$Matches[2], [int]$Matches[3], ($Matches[4] ?? '00000000'), [int]($Matches[5] ?? '0')
 }
 
@@ -607,7 +615,7 @@ function Get-DownloadedUpdate {
   # T3 quits (silently, then T3 reopens); older builds wait for the Update button.
   $exe = Get-ChildItem (Join-Path (Get-UpdaterDir) 'pending') -Filter '*.exe' -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
-  if ($exe -and $exe.Name -match '(\d+\.\d+\.\d+-fork\.\d{8}\.\d+)') { return $Matches[1] }
+  if ($exe -and $exe.Name -match '(\d+\.\d+\.\d+-(?:fork|nightly)\.\d{8}\.\d+)') { return $Matches[1] }
   $null
 }
 
@@ -624,7 +632,8 @@ function Get-AppProcesses {
 
 function Get-AppMain {
   # T3's main process: no --type= switch, and not started by another T3 process (its backend is).
-  $all = @(Get-CimInstance Win32_Process -Filter "Name='$AppExeName'" -ErrorAction SilentlyContinue |
+  $filter = ($AppExeNames | ForEach-Object { "Name='$_'" }) -join ' OR '
+  $all = @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction SilentlyContinue |
     Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$AppDir\", 'OrdinalIgnoreCase') })
   $ids = @($all | ForEach-Object ProcessId)
   @($all | Where-Object { $_.CommandLine -notmatch '--type=' -and $_.ParentProcessId -notin $ids })
@@ -692,7 +701,7 @@ function Clear-ForInstall([datetime]$ClosedAt) {
   }
 }
 
-function Start-App { Start-Process -FilePath $AppExe }
+function Start-App { Start-Process -FilePath (Resolve-AppExe) }
 
 function Complete-Install([string]$Exe, [string]$Ver, [datetime]$ClosedAt, [switch]$SkipIfCurrent, [switch]$Rollback) {
   # Runs right after T3 quit. Returns the build installed afterwards, with T3 running on it.
@@ -852,7 +861,7 @@ function Get-AgentWork([string[]]$IgnorePatterns) {
   $shells = 'bash.exe', 'sh.exe', 'cmd.exe', 'conhost.exe', 'OpenConsole.exe', 'chcp.com'
   $all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine)
   $kids = $all | Group-Object { "$($_.ParentProcessId)" } -AsHashTable
-  $appIds = @($all | Where-Object Name -eq $AppExeName | ForEach-Object { "$($_.ProcessId)" })
+  $appIds = @($all | Where-Object Name -in $AppExeNames | ForEach-Object { "$($_.ProcessId)" })
   $work = [Collections.Generic.List[string]]::new()
   $visit = {
     param($k)
