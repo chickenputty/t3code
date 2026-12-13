@@ -418,25 +418,14 @@ function Invoke-Sync {
   }
 }
 
+function Get-NewestNightly {
+  $tags = & gh api "repos/$UpstreamReleaseRepo/releases?per_page=30" --jq '.[] | select(.draft | not) | .tag_name'
+  if ($LASTEXITCODE) { throw "Listing releases on $UpstreamReleaseRepo failed" }
+  (@($tags) | Where-Object { $_ -match '^v\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$' } | Select-Object -First 1) -replace '^v', ''
+}
+
 function Show-Status {
-  $repo = Resolve-Repo
-  $state = Read-State
-  $head = GitOut $repo rev-parse --abbrev-ref HEAD
-  $dirty = (GitOut $repo status --porcelain) ? 'uncommitted changes' : 'clean'
-  $main = GitOut $repo rev-parse "refs/heads/$Branch"
-  $up = GitOut $repo rev-parse $UpstreamRef
-  $behind = GitOut $repo rev-list --count "$main..$up"
-  $patches = GitOut $repo rev-list --count --no-merges "$up..$main"
-  "Checkout    $repo on $head ($dirty)"
-  "$Branch        $(Short $main), $patches fork patch commit(s), $behind upstream commit(s) not merged yet (as of the last fetch)"
-  if ($state.published) {
-    "Published   $($state.published.version) from $(Short $state.published.commit) at $($state.published.at)"
-    "            $($state.published.url)"
-  } else { 'Published   nothing yet' }
-  if ($state.lastRun) {
-    "Last sync   $($state.lastRun.result) at $($state.lastRun.at): $($state.lastRun.message)"
-    if ($state.lastRun.log) { "            log $($state.lastRun.log)" }
-  }
+  # The fork is retired (fork/README.md); T3 runs upstream nightly builds.
   if (Test-Path $AppExe) {
     $build = Get-InstalledBuild
     $feed = Get-Content (Join-Path $AppDir 'resources\app-update.yml') -Raw -ErrorAction SilentlyContinue
@@ -444,19 +433,15 @@ function Show-Status {
     $repoName = if ($feed -match 'repo:\s*(\S+)') { $Matches[1] } else { '?' }
     $main = Get-AppMain | Select-Object -First 1
     $running = $main ? "running since $($main.CreationDate.ToString('yyyy-MM-dd HH:mm'))" : 'not running'
-    "Installed   $build ($running), updates from $owner/$repoName$(if ($owner -ne $ReleaseRepo.Split('/')[0]) { ' (the official app; run fork.ps1 install to switch)' })"
+    "Installed   $build ($running), updates from $owner/$repoName$(if ($build -notmatch '-nightly\.') { ' (not a nightly; fork.ps1 restart switches to the newest one)' })"
     $dl = Get-DownloadedUpdate
-    $newest = $state.published ? $state.published.version : $null
-    if ($dl -and (Compare-Build $dl $build) -gt 0) { "App update  $dl downloaded; T3 installs it when it quits, then reopens" }
-    elseif ($newest -and (Compare-Build $newest $build) -gt 0) { "App update  $newest is out; T3 downloads it at its next check (every 4 minutes), then installs it when it quits" }
-    else { 'App update  none; T3 runs the newest fork build' }
-  }
+    $newest = Get-NewestNightly
+    "Newest      $newest (https://github.com/$UpstreamReleaseRepo/releases/tag/v$newest)"
+    if ($dl -and (Compare-Build $dl $build) -gt 0) { "App update  $dl downloaded; Update in the sidebar installs it" }
+    elseif ($newest -and (Compare-Build $newest $build) -gt 0) { "App update  $newest is out; T3 finds it at its next check" }
+    else { 'App update  none; T3 runs the newest nightly' }
+  } else { "Installed   nothing at $AppDir" }
   "Armed       $(Get-ArmedSummary)"
-  $task = Get-ScheduledTask -TaskName $SyncTaskName -ErrorAction SilentlyContinue
-  if ($task) {
-    $info = $task | Get-ScheduledTaskInfo
-    "Daily task  $($task.State), next run $($info.NextRunTime)"
-  } else { "Daily task  not registered (fork.ps1 task install)" }
 }
 
 function Show-Patches {
@@ -545,10 +530,8 @@ function Invoke-CompactDb {
 
 function Get-Installer([string]$Ver) {
   if (-not $Ver) {
-    $state = Read-State
-    $Ver = $state.published.version
-    if (-not $Ver) { $Ver = (Get-ForkReleases | Where-Object { -not $_.draft -and $_.tag_name -like 'v*-fork.*' } | Select-Object -First 1).tag_name -replace '^v', '' }
-    if (-not $Ver) { throw 'No fork build yet. Run fork.ps1 sync first.' }
+    $Ver = Get-NewestNightly
+    if (-not $Ver) { throw "No nightly release found on $UpstreamReleaseRepo." }
   }
   $exe = Join-Path $ReleaseDir "$Ver\T3-Code-$Ver-x64.exe"
   if (-not (Test-Path $exe)) {
@@ -755,7 +738,7 @@ function Install-WhenClosed([string]$Exe, [string]$Ver) {
   Log 'T3 Code quit'
   $installed = Complete-Install $Exe $Ver $closedAt -Rollback:$rollback
   Unregister-ScheduledTask -TaskName $InstallTaskName -Confirm:$false -ErrorAction SilentlyContinue
-  Show-Toast 'T3 Code fork installed' "Running $installed. Updates now come from $ReleaseRepo."
+  Show-Toast 'T3 Code installed' "Running $installed."
 }
 
 function Get-OneShotScript([string]$Verb) { Join-Path $StateDir "$Verb.vbs" }
@@ -1056,7 +1039,7 @@ function Invoke-Restart {
   $until = $GiveUpAt ?? (Get-Date).AddHours($WhenIdle ? 12 : 0.5)
   if ($Probe) { Show-RestartProbe $exe $ver $threadId $until; return }
   $from = Get-InstalledBuild
-  if ($from -eq $ver -and -not $Force -and -not $Compact) { return "T3 already runs $ver, the newest fork build. -Force restarts it anyway." }
+  if ($from -eq $ver -and -not $Force -and -not $Compact) { return "T3 already runs $ver, the newest nightly. -Force restarts it anyway." }
   if ($WhenIdle -and -not (Get-T3Cli)) { throw "-WhenIdle needs agent-kit's t3 CLI to see thread states (config.json t3Cli, or T3_CLI)." }
 
   Backup-LiveDb
